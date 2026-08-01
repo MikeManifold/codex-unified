@@ -17,6 +17,9 @@ use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::WebSearchToolType;
 use codex_tools::DiscoverablePluginInfo;
 use codex_tools::DiscoverableTool;
+use codex_tools::JsonSchemaPrimitiveType;
+use codex_tools::JsonSchemaType;
+use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
 use codex_tools::ToolCall as ExtensionToolCall;
@@ -35,6 +38,7 @@ use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::mcp_config_for_test;
 use crate::session::turn_context::TurnContext;
+use crate::tools::spec_plan::project_tool_specs_for_provider;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::WaitForEnvironmentHandler;
@@ -1046,6 +1050,39 @@ async fn deepseek_projects_namespaces_and_tool_search_to_plain_functions() {
         plan.visible_spec("tool_search"),
         ToolSpec::Function(tool) if tool.name == "tool_search"
     ));
+}
+
+#[test]
+fn deepseek_projection_adds_root_object_type_to_composition_schemas() {
+    let parameters: codex_tools::JsonSchema = serde_json::from_value(json!({
+        "$defs": {"s": {"type": "string"}},
+        "oneOf": [
+            {"$ref": "#/$defs/s"},
+            {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+        ]
+    }))
+    .expect("schema parses");
+    let namespace = ResponsesApiNamespace {
+        name: "codex_app".to_string(),
+        description: "Tools provided by the Codex app.".to_string(),
+        tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
+            name: "automation_update".to_string(),
+            description: "test".to_string(),
+            strict: false,
+            defer_loading: None,
+            parameters,
+            output_schema: None,
+        })],
+    };
+    let projected = project_tool_specs_for_provider(vec![ToolSpec::Namespace(namespace)], true);
+    let ToolSpec::Function(tool) = projected.into_iter().next().expect("one projected tool") else {
+        panic!("expected a plain function");
+    };
+    assert_eq!(tool.name, "codex_app__automation_update");
+    assert_eq!(
+        tool.parameters.schema_type,
+        Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object))
+    );
 }
 
 #[tokio::test]

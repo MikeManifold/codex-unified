@@ -97,7 +97,7 @@ use tracing::warn;
 const MULTI_AGENT_V2_NAMESPACE_DESCRIPTION: &str = "Tools for spawning and managing sub-agents.";
 const IMAGE_GEN_NAMESPACE: &str = "image_gen";
 const IMAGEGEN_TOOL_NAME: &str = "imagegen";
-const DEEPSEEK_PROVIDER_ID: &str = "deepseek";
+pub(crate) const DEEPSEEK_PROVIDER_ID: &str = "deepseek";
 
 type PlannedRuntime = Arc<dyn CoreToolRuntime>;
 
@@ -405,15 +405,13 @@ pub(crate) fn project_tool_specs_for_provider(
 
 /// DeepSeek (and other strict Responses providers) reject function schemas whose
 /// root `type` is missing or `null`; OpenAI tolerates the omission. Namespace and
-/// MCP tool definitions frequently carry only `properties`, so make sure every
-/// function in the plain-function dialect has a root `"type": "object"`.
+/// MCP tool definitions frequently carry only `properties`, or a composition
+/// root (`oneOf`/`anyOf`) with object variants (e.g. the app's
+/// `codex_app__automation_update` uses `$defs` + `oneOf`), so make sure every
+/// function in the plain-function dialect has a root `"type": "object"` unless
+/// the root is a bare `$ref`.
 fn ensure_object_parameter_schema(mut tool: ResponsesApiTool) -> ResponsesApiTool {
-    if tool.parameters.schema_type.is_none()
-        && tool.parameters.schema_ref.is_none()
-        && tool.parameters.any_of.is_none()
-        && tool.parameters.one_of.is_none()
-        && tool.parameters.all_of.is_none()
-    {
+    if tool.parameters.schema_type.is_none() && tool.parameters.schema_ref.is_none() {
         tool.parameters.schema_type = Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object));
     }
     tool
