@@ -1,0 +1,19 @@
+model = "gpt-5.6-sol"
+model_catalog_json = "/Users/mike/Documents/个人diy/codex-deepseek-fork/scripts/dev-home/models.json"
+model_reasoning_effort = "high"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+mcp_oauth_credentials_store = "file"
+
+[model_providers.deepseek]
+name = "DeepSeek"
+base_url = "https://api.deepseek.com"
+wire_api = "responses"
+env_key = "DEEPSEEK_API_KEY"
+
+[projects."/Users/mike/Documents/个人diy"]
+trust_level = "trusted"
+
+[features.multi_agent_v2]
+enabled = true
+tool_namespace = "agents"

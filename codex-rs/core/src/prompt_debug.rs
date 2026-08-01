@@ -13,6 +13,7 @@ use codex_protocol::user_input::UserInput;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
+use crate::context_manager::ProviderProjectionTarget;
 use crate::resolve_installation_id;
 use crate::session::session::Session;
 use crate::session::turn::build_prompt;
@@ -96,10 +97,10 @@ pub(crate) async fn build_prompt_input_from_session(
             .await;
     }
 
-    let prompt_input = sess
-        .clone_history()
-        .await
-        .for_prompt(&turn_context.model_info.input_modalities);
+    let prompt_input = sess.clone_history().await.for_prompt_for_provider(
+        &turn_context.model_info.input_modalities,
+        ProviderProjectionTarget::new(&turn_context.config.model_provider_id),
+    );
     let base_instructions = sess.get_base_instructions().await;
     let prompt = build_prompt(
         prompt_input,

@@ -31,6 +31,7 @@ use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::Settings;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::error::CodexErr;
+use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -46,15 +47,19 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::models::WebSearchAction;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::RolloutItem;
 use codex_protocol::protocol::RolloutLine;
+use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::TurnContextItem;
 use codex_protocol::user_input::UserInput;
 use core_test_support::PathBufExt;
+use core_test_support::TempDirExt;
 use core_test_support::TestCodexResponsesRequestKind;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::load_default_config_for_test;
@@ -254,9 +259,18 @@ async fn openai_stateless_responses_requests_preserve_item_turn_metadata_across_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn non_openai_responses_requests_include_item_ids_without_passthrough_metadata() {
     let server = MockServer::start().await;
-    let response_mock = mount_sse_once(
+    let mut private_function_call = ev_function_call("private-call", "unsupported_tool", "{}");
+    private_function_call["item"]["encrypted_function_args"] = json!(["message"]);
+    let response_mock = mount_sse_sequence(
         &server,
-        sse(vec![ev_response_created("resp1"), ev_completed("resp1")]),
+        vec![
+            sse(vec![
+                ev_response_created("resp1"),
+                private_function_call,
+                ev_completed("resp1"),
+            ]),
+            sse(vec![ev_response_created("resp2"), ev_completed("resp2")]),
+        ],
     )
     .await;
     let mut provider =
@@ -289,7 +303,11 @@ async fn non_openai_responses_requests_include_item_ids_without_passthrough_meta
         .unwrap();
     wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
 
-    let body = response_mock.single_request().body_json();
+    let body = response_mock
+        .requests()
+        .pop()
+        .expect("follow-up request")
+        .body_json();
     let input = body["input"]
         .as_array()
         .expect("request should include input items");
@@ -301,10 +319,487 @@ async fn non_openai_responses_requests_include_item_ids_without_passthrough_meta
             "input item should omit internal chat message metadata passthrough: {item}"
         );
         assert!(
+            item.get("encrypted_function_args").is_none(),
+            "input item should omit private encrypted function metadata: {item}"
+        );
+        assert!(
             item.get("id").and_then(serde_json::Value::as_str).is_some(),
             "input item should include a generated ID: {item}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_openai_responses_requests_lower_plaintext_agent_messages_to_user_messages() {
+    let server = MockServer::start().await;
+    let response_mock = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp1"), ev_completed("resp1")]),
+    )
+    .await;
+    let provider = ModelProviderInfo {
+        name: "third-party-responses".into(),
+        base_url: Some(format!("{}/v1", server.uri())),
+        env_key: None,
+        env_key_instructions: None,
+        experimental_bearer_token: None,
+        auth: None,
+        aws: None,
+        wire_api: WireApi::Responses,
+        query_params: None,
+        http_headers: None,
+        env_http_headers: None,
+        request_max_retries: Some(0),
+        stream_max_retries: Some(0),
+        stream_idle_timeout_ms: Some(5_000),
+        websocket_connect_timeout_ms: None,
+        requires_openai_auth: false,
+        supports_websockets: false,
+        supports_standalone_web_search: false,
+    };
+    let task = "Reply with exactly DEEPSEEK_CHILD_PLAINTEXT_OK and nothing else.";
+
+    send_input_with_provider(
+        provider,
+        vec![ResponseItem::AgentMessage {
+            id: Some(ResponseItemId::with_suffix("amsg", "task")),
+            author: "/root".into(),
+            recipient: "/root/deepseek".into(),
+            content: vec![AgentMessageInputContent::InputText { text: task.into() }],
+            internal_chat_message_metadata_passthrough: None,
+        }],
+    )
+    .await;
+
+    let body = response_mock.single_request().body_json();
+    assert_eq!(
+        body["input"],
+        json!([{
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": task}],
+        }])
+    );
+}
+
+fn provider_turn_context(
+    turn_id: &str,
+    cwd: codex_utils_absolute_path::AbsolutePathBuf,
+    model: &str,
+    provider: &str,
+) -> TurnContextItem {
+    TurnContextItem {
+        turn_id: Some(turn_id.to_string()),
+        cwd,
+        workspace_roots: None,
+        current_date: None,
+        timezone: None,
+        approval_policy: AskForApproval::Never,
+        approvals_reviewer: None,
+        sandbox_policy: SandboxPolicy::DangerFullAccess,
+        permission_profile: None,
+        network: None,
+        file_system_sandbox_policy: None,
+        model: model.to_string(),
+        model_provider: Some(provider.to_string()),
+        comp_hash: None,
+        personality: None,
+        collaboration_mode: None,
+        multi_agent_version: None,
+        multi_agent_mode: None,
+        realtime_active: None,
+        effort: None,
+        summary: ReasoningSummary::Auto,
+    }
+}
+
+fn response_item_with_turn(mut item: ResponseItem, turn_id: &str) -> ResponseItem {
+    item.set_turn_id_if_missing(turn_id);
+    item
+}
+
+fn write_provider_rollout(
+    path: &std::path::Path,
+    cwd: codex_utils_absolute_path::AbsolutePathBuf,
+    include_deepseek_turn: bool,
+) -> anyhow::Result<()> {
+    let thread_id = ThreadId::default();
+    let mut rollout = vec![RolloutLine {
+        timestamp: "2026-08-01T00:00:00.000Z".to_string(),
+        ordinal: None,
+        item: RolloutItem::SessionMeta(SessionMetaLine {
+            meta: SessionMeta {
+                session_id: thread_id.into(),
+                id: thread_id,
+                timestamp: "2026-08-01T00:00:00.000Z".to_string(),
+                cwd: cwd.to_path_buf(),
+                originator: "provider-projection-test".to_string(),
+                cli_version: "test".to_string(),
+                model_provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+            git: None,
+        }),
+    }];
+    let gpt_turn = "gpt-turn";
+    rollout.extend([
+        RolloutLine {
+            timestamp: "2026-08-01T00:00:01.000Z".to_string(),
+            ordinal: None,
+            item: RolloutItem::TurnContext(provider_turn_context(
+                gpt_turn,
+                cwd.clone(),
+                "gpt-5.6",
+                "openai",
+            )),
+        },
+        RolloutLine {
+            timestamp: "2026-08-01T00:00:02.000Z".to_string(),
+            ordinal: None,
+            item: RolloutItem::ResponseItem(response_item_with_turn(
+                ResponseItem::Reasoning {
+                    id: Some(ResponseItemId::from_server("rs_gpt_native".to_string())),
+                    summary: Vec::new(),
+                    content: None,
+                    encrypted_content: Some("encrypted-gpt-state".to_string()),
+                    internal_chat_message_metadata_passthrough: None,
+                },
+                gpt_turn,
+            )),
+        },
+        RolloutLine {
+            timestamp: "2026-08-01T00:00:03.000Z".to_string(),
+            ordinal: None,
+            item: RolloutItem::ResponseItem(response_item_with_turn(
+                ResponseItem::FunctionCall {
+                    id: Some(ResponseItemId::from_server("fc_gpt_native".to_string())),
+                    name: "lookup".to_string(),
+                    namespace: None,
+                    arguments: "{}".to_string(),
+                    encrypted_function_args: Some(vec!["private".to_string()]),
+                    call_id: "call_gpt_original".to_string(),
+                    internal_chat_message_metadata_passthrough: None,
+                },
+                gpt_turn,
+            )),
+        },
+        RolloutLine {
+            timestamp: "2026-08-01T00:00:04.000Z".to_string(),
+            ordinal: None,
+            item: RolloutItem::ResponseItem(response_item_with_turn(
+                ResponseItem::FunctionCallOutput {
+                    id: Some(ResponseItemId::from_server("fco_gpt_native".to_string())),
+                    call_id: "call_gpt_original".to_string(),
+                    output: FunctionCallOutputPayload::from_text("ok".to_string()),
+                    internal_chat_message_metadata_passthrough: None,
+                },
+                gpt_turn,
+            )),
+        },
+        RolloutLine {
+            timestamp: "2026-08-01T00:00:05.000Z".to_string(),
+            ordinal: None,
+            item: RolloutItem::ResponseItem(response_item_with_turn(
+                ResponseItem::Message {
+                    id: Some(ResponseItemId::from_server("msg_gpt_native".to_string())),
+                    role: "assistant".to_string(),
+                    content: vec![ContentItem::OutputText {
+                        text: "gpt native answer".to_string(),
+                    }],
+                    phase: Some(MessagePhase::FinalAnswer),
+                    internal_chat_message_metadata_passthrough: None,
+                },
+                gpt_turn,
+            )),
+        },
+    ]);
+    if include_deepseek_turn {
+        let ds_turn = "ds-turn";
+        rollout.extend([
+            RolloutLine {
+                timestamp: "2026-08-01T00:00:06.000Z".to_string(),
+                ordinal: None,
+                item: RolloutItem::TurnContext(provider_turn_context(
+                    ds_turn,
+                    cwd,
+                    "deepseek-v4-flash",
+                    "deepseek",
+                )),
+            },
+            RolloutLine {
+                timestamp: "2026-08-01T00:00:07.000Z".to_string(),
+                ordinal: None,
+                item: RolloutItem::ResponseItem(response_item_with_turn(
+                    ResponseItem::Reasoning {
+                        id: Some(ResponseItemId::from_server("rs_ds_native".to_string())),
+                        summary: Vec::new(),
+                        content: Some(vec![ReasoningItemContent::ReasoningText {
+                            text: "deepseek private state".to_string(),
+                        }]),
+                        encrypted_content: None,
+                        internal_chat_message_metadata_passthrough: None,
+                    },
+                    ds_turn,
+                )),
+            },
+            RolloutLine {
+                timestamp: "2026-08-01T00:00:08.000Z".to_string(),
+                ordinal: None,
+                item: RolloutItem::ResponseItem(response_item_with_turn(
+                    ResponseItem::Message {
+                        id: Some(ResponseItemId::from_server("msg_ds_native".to_string())),
+                        role: "assistant".to_string(),
+                        content: vec![ContentItem::OutputText {
+                            text: "deepseek native answer".to_string(),
+                        }],
+                        phase: None,
+                        internal_chat_message_metadata_passthrough: None,
+                    },
+                    ds_turn,
+                )),
+            },
+        ]);
+    }
+
+    let mut file = std::fs::File::create(path)?;
+    for line in rollout {
+        writeln!(file, "{}", serde_json::to_string(&line)?)?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_mixed_jsonl_projects_actual_deepseek_request_body() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let response_mock = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-ds"),
+            ev_completed("resp-ds"),
+        ]),
+    )
+    .await;
+    let rollout_dir = TempDir::new()?;
+    let rollout_path = rollout_dir.path().join("mixed.jsonl");
+    write_provider_rollout(&rollout_path, rollout_dir.abs(), true)?;
+    let home = Arc::new(TempDir::new()?);
+    let mut provider = built_in_model_providers(/*openai_base_url*/ None)["openai"].clone();
+    provider.name = "DeepSeek".to_string();
+    provider.base_url = Some(format!("{}/v1", server.uri()));
+    provider.supports_websockets = false;
+    let mut builder = test_codex().with_config(move |config| {
+        config.model_provider_id = "deepseek".to_string();
+        config.model_provider = provider;
+    });
+    let resumed = builder
+        .resume(&server, Arc::clone(&home), rollout_path)
+        .await?;
+
+    resumed.submit_turn("continue on deepseek").await?;
+
+    let body = response_mock.single_request().body_json();
+    let input = body["input"].as_array().expect("request input array");
+    assert!(!input.iter().any(|item| item["id"] == "rs_gpt_native"));
+    assert!(input.iter().any(|item| item["id"] == "rs_ds_native"));
+    let gpt_message = input
+        .iter()
+        .find(|item| item["content"][0]["text"] == "gpt native answer")
+        .expect("projected GPT message");
+    assert!(gpt_message.get("id").is_none());
+    assert!(gpt_message.get("phase").is_none());
+    assert!(
+        gpt_message
+            .get("internal_chat_message_metadata_passthrough")
+            .is_none()
+    );
+    let call = input
+        .iter()
+        .find(|item| item["call_id"] == "call_gpt_original" && item["type"] == "function_call")
+        .expect("projected GPT function call");
+    assert!(call.get("id").is_none());
+    assert!(call.get("encrypted_function_args").is_none());
+    assert!(input.iter().any(|item| {
+        item["call_id"] == "call_gpt_original" && item["type"] == "function_call_output"
+    }));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collaboration_mode_model_switch_routes_each_turn_to_its_provider() -> anyhow::Result<()> {
+    let openai_server = MockServer::start().await;
+    let deepseek_server = MockServer::start().await;
+    let openai_mock = mount_sse_sequence(
+        &openai_server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-openai-1"),
+                ev_completed("resp-openai-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-openai-2"),
+                ev_completed("resp-openai-2"),
+            ]),
+        ],
+    )
+    .await;
+    let deepseek_mock = mount_sse_once(
+        &deepseek_server,
+        sse(vec![
+            ev_response_created("resp-deepseek"),
+            ev_completed("resp-deepseek"),
+        ]),
+    )
+    .await;
+
+    let deepseek_base_url = format!("{}/v1", deepseek_server.uri());
+    let TestCodex { codex, .. } = test_codex()
+        .with_model("gpt-5.5")
+        .with_config(move |config| {
+            let mut deepseek_provider =
+                built_in_model_providers(/*openai_base_url*/ None)["openai"].clone();
+            deepseek_provider.name = "DeepSeek".to_string();
+            deepseek_provider.base_url = Some(deepseek_base_url);
+            deepseek_provider.requires_openai_auth = false;
+            deepseek_provider.supports_websockets = false;
+            config
+                .model_providers
+                .insert("deepseek".to_string(), deepseek_provider);
+
+            let mut model_catalog =
+                bundled_models_response().expect("bundled models.json should parse");
+            let mut deepseek_model = model_catalog
+                .models
+                .iter()
+                .find(|model| model.slug == "gpt-5.5")
+                .expect("gpt-5.5 exists in bundled models.json")
+                .clone();
+            deepseek_model.slug = "deepseek-v4-flash".to_string();
+            deepseek_model.display_name = "DeepSeek V4 Flash".to_string();
+            model_catalog.models.push(deepseek_model);
+            config.model_catalog = Some(model_catalog);
+        })
+        .build(&openai_server)
+        .await?;
+
+    codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "first GPT turn".into(),
+                text_elements: Vec::new(),
+            }],
+            final_output_json_schema: None,
+            responsesapi_client_metadata: None,
+            additional_context: Default::default(),
+            thread_settings: Default::default(),
+        })
+        .await?;
+    wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+
+    codex
+        .submit(Op::ThreadSettings {
+            thread_settings: codex_protocol::protocol::ThreadSettingsOverrides {
+                collaboration_mode: Some(CollaborationMode {
+                    mode: ModeKind::Default,
+                    settings: Settings {
+                        model: "deepseek-v4-flash".to_string(),
+                        reasoning_effort: Some(ReasoningEffort::High),
+                        developer_instructions: None,
+                    },
+                }),
+                ..Default::default()
+            },
+        })
+        .await?;
+    wait_for_event(&codex, |event| {
+        matches!(event, EventMsg::ThreadSettingsApplied(_))
+    })
+    .await;
+    codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "DeepSeek turn".into(),
+                text_elements: Vec::new(),
+            }],
+            final_output_json_schema: None,
+            responsesapi_client_metadata: None,
+            additional_context: Default::default(),
+            thread_settings: Default::default(),
+        })
+        .await?;
+    wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+
+    codex
+        .submit(Op::ThreadSettings {
+            thread_settings: codex_protocol::protocol::ThreadSettingsOverrides {
+                model: Some("gpt-5.5".to_string()),
+                ..Default::default()
+            },
+        })
+        .await?;
+    wait_for_event(&codex, |event| {
+        matches!(event, EventMsg::ThreadSettingsApplied(_))
+    })
+    .await;
+    codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "second GPT turn".into(),
+                text_elements: Vec::new(),
+            }],
+            final_output_json_schema: None,
+            responsesapi_client_metadata: None,
+            additional_context: Default::default(),
+            thread_settings: Default::default(),
+        })
+        .await?;
+    wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+
+    assert_eq!(
+        openai_mock
+            .requests()
+            .iter()
+            .map(|request| request.body_json()["model"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("gpt-5.5"), json!("gpt-5.5")]
+    );
+    assert_eq!(
+        deepseek_mock.single_request().body_json()["model"],
+        json!("deepseek-v4-flash")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tagged_openai_jsonl_remains_native_in_actual_openai_request_body() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let response_mock = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-openai"),
+            ev_completed("resp-openai"),
+        ]),
+    )
+    .await;
+    let rollout_dir = TempDir::new()?;
+    let rollout_path = rollout_dir.path().join("openai.jsonl");
+    write_provider_rollout(&rollout_path, rollout_dir.abs(), false)?;
+    let home = Arc::new(TempDir::new()?);
+    let mut builder = test_codex();
+    let resumed = builder.resume(&server, home, rollout_path).await?;
+
+    resumed.submit_turn("continue on openai").await?;
+
+    let body = response_mock.single_request().body_json();
+    let input = body["input"].as_array().expect("request input array");
+    assert!(input.iter().any(|item| {
+        item["id"] == "rs_gpt_native" && item["encrypted_content"] == "encrypted-gpt-state"
+    }));
+    assert!(
+        input
+            .iter()
+            .any(|item| { item["id"] == "msg_gpt_native" && item["phase"] == "final_answer" })
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -508,6 +1003,7 @@ async fn synthetic_call_output_id_is_stable_across_resumes() -> anyhow::Result<(
                 namespace: None,
                 arguments: "{}".to_string(),
                 call_id: function_call_id.to_string(),
+                encrypted_function_args: None,
                 internal_chat_message_metadata_passthrough: None,
             }),
         },
@@ -1169,6 +1665,7 @@ async fn resume_replays_image_tool_outputs_with_detail() {
                 namespace: None,
                 arguments: "{\"path\":\"/tmp/example.png\"}".to_string(),
                 call_id: function_call_id.to_string(),
+                encrypted_function_args: None,
                 internal_chat_message_metadata_passthrough: None,
             }),
         },
@@ -1456,8 +1953,24 @@ async fn send_provider_auth_request(server: &MockServer, auth: ModelProviderAuth
     send_request_with_provider(provider).await;
 }
 
-#[expect(clippy::unwrap_used)]
 async fn send_request_with_provider(provider: ModelProviderInfo) {
+    send_input_with_provider(
+        provider,
+        vec![ResponseItem::Message {
+            id: None,
+            role: "user".to_string(),
+            content: vec![ContentItem::InputText {
+                text: "hello".to_string(),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        }],
+    )
+    .await;
+}
+
+#[expect(clippy::unwrap_used)]
+async fn send_input_with_provider(provider: ModelProviderInfo, input: Vec<ResponseItem>) {
     let codex_home = TempDir::new().unwrap();
     let mut config = load_default_config_for_test(&codex_home).await;
     config.model_provider_id = provider.name.clone();
@@ -1505,15 +2018,7 @@ async fn send_request_with_provider(provider: ModelProviderInfo) {
     let responses_metadata = test_turn_responses_metadata(&client, thread_id);
     let mut client_session = client.new_session();
     let mut prompt = Prompt::default();
-    prompt.input.push(ResponseItem::Message {
-        id: None,
-        role: "user".to_string(),
-        content: vec![ContentItem::InputText {
-            text: "hello".to_string(),
-        }],
-        phase: None,
-        internal_chat_message_metadata_passthrough: None,
-    });
+    prompt.input = input;
 
     let mut stream = client_session
         .stream(
@@ -3271,6 +3776,7 @@ async fn azure_responses_request_includes_store_and_prefixed_item_ids() {
         namespace: None,
         arguments: "{}".into(),
         call_id: "function-call-id".into(),
+        encrypted_function_args: None,
         internal_chat_message_metadata_passthrough: None,
     });
     prompt.input.push(ResponseItem::FunctionCallOutput {

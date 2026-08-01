@@ -37,11 +37,19 @@ struct ImageGenerationExtensionConfig {
 impl ImageGenerationExtensionConfig {
     /// Resolves the image provider and save root for a thread.
     fn from_config(config: &Config, resolve_save_root: &SaveRootResolver) -> Self {
+        let provider = if config.model_provider.is_openai()
+            || config.model_provider.requires_openai_auth
+            || config.model_provider.uses_openai_actor_authorization()
+        {
+            config.model_provider.clone()
+        } else {
+            // Image generation is an OpenAI-hosted extension even when the conversation model
+            // uses another provider. Its own backend resolves the existing Codex/OpenAI auth.
+            ModelProviderInfo::create_openai_provider(/*base_url*/ None)
+        };
         Self {
-            available: config.model_provider.is_openai()
-                || config.model_provider.requires_openai_auth
-                || config.model_provider.uses_openai_actor_authorization(),
-            provider: config.model_provider.clone(),
+            available: true,
+            provider,
             save_root: resolve_save_root(config),
         }
     }

@@ -179,6 +179,20 @@ fn handler_looks_up_namespaced_aliases_explicitly() {
     );
 }
 
+#[test]
+fn plain_function_alias_resolves_to_namespaced_runtime() {
+    let canonical = codex_tools::ToolName::namespaced("codex_app", "read_thread");
+    let handler = Arc::new(TestHandler {
+        tool_name: canonical.clone(),
+    }) as Arc<dyn CoreToolRuntime>;
+    let registry = ToolRegistry::from_tools_with_plain_function_aliases([handler], true);
+    let alias = codex_tools::ToolName::plain("codex_app__read_thread");
+
+    assert!(registry.tool(&canonical).is_some());
+    assert!(registry.tool(&alias).is_some());
+    assert_eq!(registry.canonical_tool_name(&alias), canonical);
+}
+
 #[tokio::test]
 async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::Result<()> {
     let (session, turn) = crate::session::tests::make_session_and_context().await;

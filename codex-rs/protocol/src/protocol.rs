@@ -3280,6 +3280,13 @@ pub struct TurnContextItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_system_sandbox_policy: Option<FileSystemSandboxPolicy>,
     pub model: String,
+    /// Provider that produced this turn's native response items.
+    ///
+    /// This is intentionally persisted at the turn boundary instead of being inferred from
+    /// Responses item IDs: compatible providers may use the same `rs_`, `msg_`, and `fc_`
+    /// prefixes. Older rollouts omit this field and are interpreted as OpenAI history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comp_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6089,6 +6096,7 @@ mod tests {
                 },
             ])),
             model: "gpt-5".to_string(),
+            model_provider: None,
             comp_hash: None,
             personality: None,
             collaboration_mode: None,

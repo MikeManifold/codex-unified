@@ -20,6 +20,7 @@ use codex_tools::ToolCall as ExtensionToolCall;
 use codex_tools::ToolExecutor;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -33,11 +34,48 @@ pub struct ToolCall {
     pub tool_name: ToolName,
     pub call_id: String,
     pub payload: ToolPayload,
+    pub encrypted_function_args: Option<Vec<String>>,
+}
+
+impl ToolCall {
+    pub(crate) fn direct_source(&self) -> ToolCallSource {
+        let namespace = self.tool_name.namespace.as_deref();
+        let has_plaintext_marker = self
+            .encrypted_function_args
+            .as_ref()
+            .is_some_and(Vec::is_empty);
+        let custom_namespace_without_encryption_metadata = namespace != Some("collaboration")
+            && namespace.is_some()
+            && self.encrypted_function_args.is_none();
+
+        if namespace.is_some()
+            && matches!(
+                self.tool_name.name.as_str(),
+                "spawn_agent" | "send_message" | "followup_task"
+            )
+            && (has_plaintext_marker || custom_namespace_without_encryption_metadata)
+        {
+            ToolCallSource::DirectPlaintextMessage
+        } else {
+            ToolCallSource::Direct
+        }
+    }
+}
+
+pub(crate) fn tool_log_payload<'a>(
+    payload: &'a ToolPayload,
+    source: &ToolCallSource,
+) -> Cow<'a, str> {
+    if matches!(source, ToolCallSource::DirectPlaintextMessage) {
+        return Cow::Borrowed("[plaintext arguments]");
+    }
+    payload.log_payload()
 }
 
 pub struct ToolRouter {
     registry: ToolRegistry,
     model_visible_specs: Vec<ToolSpec>,
+    plain_function_dialect: bool,
 }
 
 pub(crate) struct ToolRouterParams<'a> {
@@ -77,15 +115,34 @@ impl ToolRouter {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(registry: ToolRegistry, model_visible_specs: Vec<ToolSpec>) -> Self {
         Self {
             registry,
             model_visible_specs,
+            plain_function_dialect: false,
+        }
+    }
+
+    pub(crate) fn from_projected_parts(
+        registry: ToolRegistry,
+        model_visible_specs: Vec<ToolSpec>,
+        plain_function_dialect: bool,
+    ) -> Self {
+        Self {
+            registry,
+            model_visible_specs,
+            plain_function_dialect,
         }
     }
 
     pub(crate) fn model_visible_specs(&self) -> Vec<ToolSpec> {
-        self.model_visible_specs.clone()
+        let mut specs = self.model_visible_specs.clone();
+        specs.extend(crate::tools::spec_plan::project_tool_specs_for_provider(
+            self.registry.additional_model_visible_specs(),
+            self.plain_function_dialect,
+        ));
+        specs
     }
 
     pub(crate) fn deferred_tool_namespaces(&self) -> BTreeMap<String, String> {
@@ -131,6 +188,7 @@ impl ToolRouter {
                 name,
                 namespace,
                 arguments,
+                encrypted_function_args,
                 call_id,
                 ..
             } => {
@@ -139,6 +197,7 @@ impl ToolRouter {
                     tool_name,
                     call_id,
                     payload: ToolPayload::Function { arguments },
+                    encrypted_function_args,
                 }))
             }
             ResponseItem::ToolSearchCall {
@@ -157,6 +216,7 @@ impl ToolRouter {
                     tool_name: ToolName::plain("tool_search"),
                     call_id,
                     payload: ToolPayload::ToolSearch { arguments },
+                    encrypted_function_args: None,
                 }))
             }
             ResponseItem::ToolSearchCall { .. } => Ok(None),
@@ -170,6 +230,7 @@ impl ToolRouter {
                 tool_name: ToolName::new(namespace, name),
                 call_id,
                 payload: ToolPayload::Custom { input },
+                encrypted_function_args: None,
             })),
             _ => Ok(None),
         }
@@ -237,6 +298,7 @@ impl ToolRouter {
             tool_name,
             call_id,
             payload,
+            ..
         } = call;
 
         // Keep the legacy ToolInvocation.turn field tied to the same request state until handlers migrate.

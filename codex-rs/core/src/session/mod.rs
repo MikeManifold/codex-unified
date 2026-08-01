@@ -197,6 +197,7 @@ use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStackOrdering;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::provider_id_for_model_slug;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
@@ -236,6 +237,7 @@ pub(crate) use self::input_queue::TurnInput;
 pub(crate) use self::input_queue::TurnInputQueue;
 use self::review::spawn_review_thread;
 use self::session::AppServerClientMetadata;
+use self::session::ModelProviderSelection;
 use self::session::Session;
 use self::session::SessionConfiguration;
 pub(crate) use self::session::SessionSettingsUpdate;
@@ -681,6 +683,7 @@ impl Session {
         let service_tier =
             get_service_tier(config.service_tier.clone(), fast_mode_enabled, &model_info);
         let session_configuration = SessionConfiguration {
+            model_provider_id: config.model_provider_id.clone(),
             provider: config.model_provider.clone(),
             collaboration_mode,
             model_reasoning_summary: config.model_reasoning_summary,
@@ -1415,6 +1418,7 @@ impl Session {
     ) -> Option<PreviousTurnSettings> {
         let rollout_reconstruction::RolloutReconstruction {
             mut history,
+            provider_by_turn,
             previous_turn_settings,
             reference_context_item,
             world_state_baseline,
@@ -1434,6 +1438,7 @@ impl Session {
         {
             let mut state = self.state.lock().await;
             state.replace_history(history, reference_context_item);
+            state.history.set_provider_by_turn(provider_by_turn);
             if let Some(world_state) = world_state_baseline {
                 state.history.set_world_state_baseline(world_state);
             }
@@ -2952,6 +2957,10 @@ impl Session {
         {
             let mut state = self.state.lock().await;
             state.current_time_reminder.note_recorded_items(items);
+            state.history.record_provider_for_turn(
+                &turn_context.sub_id,
+                &turn_context.config.model_provider_id,
+            );
             state.record_items(
                 items.iter(),
                 turn_context.model_info.truncation_policy.into(),
@@ -3221,6 +3230,31 @@ impl Session {
     pub(crate) async fn collaboration_mode(&self) -> CollaborationMode {
         let state = self.state.lock().await;
         state.session_configuration.collaboration_mode.clone()
+    }
+
+    pub(crate) async fn model_provider_selection_for_model(
+        &self,
+        model: Option<&str>,
+    ) -> Option<ModelProviderSelection> {
+        let provider_id = provider_id_for_model_slug(model?)?;
+        let state = self.state.lock().await;
+        let original_config = &state.session_configuration.original_config_do_not_use;
+        let info = if provider_id == original_config.model_provider_id {
+            original_config.model_provider.clone()
+        } else {
+            original_config.model_providers.get(provider_id)?.clone()
+        };
+        Some(ModelProviderSelection {
+            id: provider_id.to_string(),
+            info,
+        })
+    }
+
+    pub(crate) fn model_client_for_turn(&self, turn_context: &TurnContext) -> ModelClient {
+        self.services.model_client.for_provider(
+            turn_context.config.model_provider.clone(),
+            Some(Arc::clone(&self.services.auth_manager)),
+        )
     }
 
     pub(crate) fn multi_agent_version(&self) -> Option<MultiAgentVersion> {

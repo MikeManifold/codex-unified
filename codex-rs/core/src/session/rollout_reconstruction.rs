@@ -2,6 +2,7 @@ use super::*;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context_manager::is_user_turn_boundary;
 use codex_protocol::protocol::SessionContextWindow;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 // Return value of `Session::reconstruct_history_from_rollout`, bundling the rebuilt history with
@@ -9,6 +10,7 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub(super) struct RolloutReconstruction {
     pub(super) history: Vec<ResponseItem>,
+    pub(super) provider_by_turn: HashMap<String, String>,
     pub(super) previous_turn_settings: Option<PreviousTurnSettings>,
     pub(super) reference_context_item: Option<TurnContextItem>,
     pub(super) world_state_baseline: Option<WorldStateSnapshot>,
@@ -315,6 +317,18 @@ impl Session {
         .unwrap_or(u64::MAX);
 
         let mut history = ContextManager::new();
+        let provider_by_turn = rollout_items
+            .iter()
+            .filter_map(|item| match item {
+                RolloutItem::TurnContext(context) => context
+                    .turn_id
+                    .as_ref()
+                    .zip(context.model_provider.as_ref())
+                    .map(|(turn_id, provider)| (turn_id.clone(), provider.clone())),
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>();
+        history.set_provider_by_turn(provider_by_turn);
         let mut saw_legacy_compaction_without_replacement_history = false;
         if let Some(base_replacement_history) = base_replacement_history {
             history.replace(base_replacement_history.to_vec());
@@ -427,8 +441,10 @@ impl Session {
             previous_id: None,
             id: None,
         });
+        let provider_by_turn = history.provider_by_turn();
         RolloutReconstruction {
             history: history.into_raw_items(),
+            provider_by_turn,
             previous_turn_settings,
             reference_context_item,
             world_state_baseline,

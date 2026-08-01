@@ -48,6 +48,22 @@ use crate::tools::router::ToolSuggestPresentation;
 
 const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 
+#[test]
+fn deepseek_plain_function_alias_is_stable_and_bounded() {
+    let canonical = ToolName::namespaced(
+        "mcp__codex_apps__interactive_brokers_connector_with_a_long_namespace",
+        "get_portfolio_positions_with_extended_metadata",
+    );
+
+    let first = super::plain_function_alias(&canonical);
+    let second = super::plain_function_alias(&canonical);
+
+    assert_eq!(first, second);
+    assert_eq!(first.namespace, None);
+    assert!(first.name.len() <= 64);
+    assert!(first.name.starts_with("mcp__codex_apps__interactive"));
+}
+
 #[derive(Default)]
 struct ToolPlanInputs {
     tool_runtimes: Vec<Arc<dyn CoreToolRuntime>>,
@@ -1001,6 +1017,38 @@ async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
 }
 
 #[tokio::test]
+async fn deepseek_projects_namespaces_and_tool_search_to_plain_functions() {
+    let plan = probe_with(
+        |turn| {
+            turn.model_info.supports_search_tool = true;
+            update_config(turn, |config| {
+                config.model_provider_id = "deepseek".to_string();
+            });
+        },
+        ToolPlanInputs {
+            tool_runtimes: vec![
+                mcp_runtime("direct", "mcp__direct", "lookup", ToolExposure::Direct),
+                mcp_runtime(
+                    "searchable",
+                    "mcp__searchable",
+                    "lookup",
+                    ToolExposure::Deferred,
+                ),
+            ],
+            ..ToolPlanInputs::default()
+        },
+    )
+    .await;
+
+    plan.assert_visible_contains(&["mcp__direct__lookup", "tool_search"]);
+    assert!(plan.namespace_functions.is_empty());
+    assert!(matches!(
+        plan.visible_spec("tool_search"),
+        ToolSpec::Function(tool) if tool.name == "tool_search"
+    ));
+}
+
+#[tokio::test]
 async fn deferred_extension_tools_are_discoverable_with_tool_search() {
     let plan = probe_with(
         |turn| {
@@ -1831,7 +1879,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
     .await;
     extension_disabled.assert_visible_lacks(&["image_gen"]);
 
-    let text_only_model = probe_with(
+    let text_only_model_can_still_generate = probe_with(
         |turn| {
             use_chatgpt_auth(turn);
             turn.model_info.input_modalities = vec![];
@@ -1842,7 +1890,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
         },
     )
     .await;
-    text_only_model.assert_visible_lacks(&["image_gen"]);
+    text_only_model_can_still_generate.assert_visible_contains(&["image_gen"]);
 
     let unsupported_provider = probe_with(
         |turn| {

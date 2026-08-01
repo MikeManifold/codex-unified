@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -24,6 +25,7 @@ use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::lifecycle::notify_tool_finish;
 use crate::tools::lifecycle::notify_tool_start;
+use crate::tools::router::tool_log_payload;
 use crate::tools::tool_dispatch_trace::ToolDispatchTrace;
 use crate::util::error_or_panic;
 use codex_extension_api::ToolCallOutcome;
@@ -145,6 +147,11 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
     /// Creates an optional consumer for streamed tool argument diffs.
     fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> {
         None
+    }
+
+    /// Extra schemas activated by a client-side discovery tool for a later model request.
+    fn additional_model_visible_specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
     }
 }
 
@@ -325,15 +332,27 @@ impl CoreToolRuntime for ExposureOverride {
 
 pub struct ToolRegistry {
     tools: HashMap<ToolName, Arc<dyn CoreToolRuntime>>,
+    aliases: HashMap<ToolName, ToolName>,
 }
 
 impl ToolRegistry {
     fn new(tools: HashMap<ToolName, Arc<dyn CoreToolRuntime>>) -> Self {
-        Self { tools }
+        Self {
+            tools,
+            aliases: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_tools(tools: impl IntoIterator<Item = Arc<dyn CoreToolRuntime>>) -> Self {
+        Self::from_tools_with_plain_function_aliases(tools, false)
     }
 
     #[instrument(level = "trace", skip_all)]
-    pub(crate) fn from_tools(tools: impl IntoIterator<Item = Arc<dyn CoreToolRuntime>>) -> Self {
+    pub(crate) fn from_tools_with_plain_function_aliases(
+        tools: impl IntoIterator<Item = Arc<dyn CoreToolRuntime>>,
+        enable_aliases: bool,
+    ) -> Self {
         let mut tools_by_name = HashMap::new();
         for tool in tools {
             let name = tool.tool_name();
@@ -343,7 +362,28 @@ impl ToolRegistry {
             }
             tools_by_name.insert(name, tool);
         }
-        Self::new(tools_by_name)
+        let mut registry = Self::new(tools_by_name);
+        if enable_aliases {
+            let mut ambiguous_aliases = HashSet::new();
+            for name in registry.tools.keys() {
+                let alias = crate::tools::spec_plan::plain_function_alias(name);
+                if alias == *name
+                    || registry.tools.contains_key(&alias)
+                    || ambiguous_aliases.contains(&alias)
+                {
+                    continue;
+                }
+                if registry
+                    .aliases
+                    .insert(alias.clone(), name.clone())
+                    .is_some()
+                {
+                    registry.aliases.remove(&alias);
+                    ambiguous_aliases.insert(alias);
+                }
+            }
+        }
+        registry
     }
 
     pub(crate) fn deferred_tool_namespaces(&self) -> BTreeMap<String, String> {
@@ -388,7 +428,22 @@ impl ToolRegistry {
     }
 
     fn tool(&self, name: &ToolName) -> Option<Arc<dyn CoreToolRuntime>> {
-        self.tools.get(name).map(Arc::clone)
+        let canonical = self.aliases.get(name).unwrap_or(name);
+        self.tools.get(canonical).map(Arc::clone)
+    }
+
+    fn canonical_tool_name(&self, name: &ToolName) -> ToolName {
+        self.aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.clone())
+    }
+
+    pub(crate) fn additional_model_visible_specs(&self) -> Vec<ToolSpec> {
+        self.tools
+            .values()
+            .flat_map(|tool| tool.additional_model_visible_specs())
+            .collect()
     }
 
     #[cfg(test)]
@@ -429,6 +484,7 @@ impl ToolRegistry {
         mut invocation: ToolInvocation,
         terminal_outcome_reached: Option<Arc<AtomicBool>>,
     ) -> Result<AnyToolResult, FunctionCallError> {
+        invocation.tool_name = self.canonical_tool_name(&invocation.tool_name);
         let tool_name = invocation.tool_name.clone();
         let tool_name_flat = flat_tool_name(&tool_name);
         let call_id_owned = invocation.call_id.clone();
@@ -465,7 +521,7 @@ impl ToolRegistry {
             Some(tool) => tool,
             None => {
                 let message = unsupported_tool_call_message(&invocation.payload, &tool_name);
-                let log_payload = invocation.payload.log_payload();
+                let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
                 otel.tool_result_with_tags(
                     tool_name_flat.as_ref(),
                     &call_id_owned,
@@ -496,7 +552,7 @@ impl ToolRegistry {
         }
         if !tool.matches_kind(&invocation.payload) {
             let message = format!("tool {tool_name} invoked with incompatible payload");
-            let log_payload = invocation.payload.log_payload();
+            let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
             otel.tool_result_with_tags(
                 tool_name_flat.as_ref(),
                 &call_id_owned,
@@ -578,7 +634,7 @@ impl ToolRegistry {
 
         let response_cell = tokio::sync::Mutex::new(None);
         let invocation_for_tool = invocation.clone();
-        let log_payload = invocation.payload.log_payload();
+        let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
 
         let result = otel
             .log_tool_result_with_tags(

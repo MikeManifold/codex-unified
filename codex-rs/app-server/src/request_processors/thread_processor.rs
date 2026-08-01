@@ -4,6 +4,7 @@ use super::*;
 use crate::error_code::method_not_found;
 use codex_app_server_protocol::SelectedCapabilityRoot;
 use codex_extension_api::ExtensionDataInit;
+use codex_model_provider::provider_id_for_model_slug;
 use codex_protocol::config_types::MultiAgentMode;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
@@ -1394,6 +1395,12 @@ impl ThreadRequestProcessor {
         developer_instructions: Option<String>,
         personality: Option<Personality>,
     ) -> ConfigOverrides {
+        let model_provider = model_provider.or_else(|| {
+            model
+                .as_deref()
+                .and_then(provider_id_for_model_slug)
+                .map(str::to_string)
+        });
         ConfigOverrides {
             model,
             model_provider,
@@ -4460,16 +4467,15 @@ impl ThreadRequestProcessor {
         let mut items = Vec::with_capacity(requested_page_size);
         let mut next_cursor: Option<String> = None;
 
+        // The desktop UI never sends `model_providers`, so a `None` here must not
+        // silently restrict the list to the app server's own provider: with a mixed
+        // OpenAI/DeepSeek rollout set, that hides every thread recorded under the
+        // other provider. Treat omitted filters as "all providers" (same semantics
+        // as an explicitly empty list), while explicit provider lists still filter.
         let model_provider_filter = match model_providers {
-            Some(providers) => {
-                if providers.is_empty() {
-                    None
-                } else {
-                    Some(providers)
-                }
-            }
-            None if relation_filter.is_some() => None,
-            None => Some(vec![self.config.model_provider_id.clone()]),
+            Some(providers) if providers.is_empty() => None,
+            Some(providers) => Some(providers),
+            None => None,
         };
         let (allowed_sources_vec, source_kind_filter) =
             if relation_filter.is_some() && source_kinds.is_none() {

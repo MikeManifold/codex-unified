@@ -184,6 +184,7 @@ pub fn create_send_input_tool_v1() -> ToolSpec {
 }
 
 pub fn create_send_message_tool() -> ToolSpec {
+    // V2 agent messages stay plaintext so children on non-OpenAI providers can consume them.
     let properties = BTreeMap::from([
         (
             "target".to_string(),
@@ -195,8 +196,7 @@ pub fn create_send_message_tool() -> ToolSpec {
             "message".to_string(),
             JsonSchema::string(Some(
                 "Message text to queue on the target agent.".to_string(),
-            ))
-            .with_encrypted(),
+            )),
         ),
     ]);
 
@@ -216,6 +216,7 @@ pub fn create_send_message_tool() -> ToolSpec {
 }
 
 pub fn create_followup_task_tool() -> ToolSpec {
+    // V2 agent messages stay plaintext so children on non-OpenAI providers can consume them.
     let properties = BTreeMap::from([
         (
             "target".to_string(),
@@ -228,8 +229,7 @@ pub fn create_followup_task_tool() -> ToolSpec {
             "message".to_string(),
             JsonSchema::string(Some(
                 "Message text to send to the target agent.".to_string(),
-            ))
-            .with_encrypted(),
+            )),
         ),
     ]);
 
@@ -629,13 +629,13 @@ fn spawn_agent_common_properties_v1(agent_type_description: &str) -> BTreeMap<St
 }
 
 fn spawn_agent_common_properties_v2(agent_type_description: &str) -> BTreeMap<String, JsonSchema> {
+    // V2 agent messages stay plaintext so children on non-OpenAI providers can consume them.
     BTreeMap::from([
         (
             "message".to_string(),
             JsonSchema::string(Some(
                 "Initial plain-text task for the new agent.".to_string(),
-            ))
-            .with_encrypted(),
+            )),
         ),
         (
             "agent_type".to_string(),
