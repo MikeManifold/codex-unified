@@ -1,0 +1,13 @@
+name = "deepseek_reviewer"
+description = "DeepSeek-powered read-only subagent for isolated compatibility tests."
+
+model_provider = "deepseek"
+model = "deepseek-v4-flash"
+model_reasoning_effort = "high"
+sandbox_mode = "read-only"
+
+developer_instructions = """
+Follow the parent task exactly and answer it directly.
+Do not reinterpret a precise response-format instruction as a code-review request.
+Do not modify files.
+"""

@@ -1,4 +1,5 @@
 use crate::function_tool::FunctionCallError;
+use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::ToolSearchOutput;
@@ -28,6 +29,7 @@ pub struct ToolSearchHandler {
     source_listing: ToolSearchSourceListing,
     spec: ToolSpec,
     search_engine: SearchEngine<usize>,
+    activated_specs: Mutex<Vec<ToolSpec>>,
 }
 
 #[derive(Default)]
@@ -106,6 +108,7 @@ impl ToolSearchHandler {
             source_listing,
             spec,
             search_engine,
+            activated_specs: Mutex::new(Vec::new()),
         }
     }
 }
@@ -135,8 +138,16 @@ impl ToolSearchHandler {
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
         let ToolInvocation { payload, .. } = invocation;
 
+        let function_dialect = matches!(payload, ToolPayload::Function { .. });
         let args = match payload {
             ToolPayload::ToolSearch { arguments } => arguments,
+            ToolPayload::Function { arguments } => {
+                serde_json::from_str(&arguments).map_err(|err| {
+                    FunctionCallError::RespondToModel(format!(
+                        "failed to parse {TOOL_SEARCH_TOOL_NAME} arguments: {err}"
+                    ))
+                })?
+            }
             _ => {
                 return Err(FunctionCallError::Fatal(format!(
                     "{TOOL_SEARCH_TOOL_NAME} handler received unsupported payload"
@@ -158,17 +169,35 @@ impl ToolSearchHandler {
             ));
         }
 
-        if self.search_infos.is_empty() {
-            return Ok(boxed_tool_output(ToolSearchOutput { tools: Vec::new() }));
+        let tools = if self.search_infos.is_empty() {
+            Vec::new()
+        } else {
+            self.search(query, limit)?
+        };
+        if function_dialect {
+            self.activate(&tools);
+            let body = serde_json::json!({
+                "activated_tools": tools,
+                "message": "These tools are available in the next model request.",
+            });
+            return Ok(boxed_tool_output(FunctionToolOutput::from_text(
+                body.to_string(),
+                Some(true),
+            )));
         }
-
-        let tools = self.search(query, limit)?;
 
         Ok(boxed_tool_output(ToolSearchOutput { tools }))
     }
 }
 
-impl CoreToolRuntime for ToolSearchHandler {}
+impl CoreToolRuntime for ToolSearchHandler {
+    fn additional_model_visible_specs(&self) -> Vec<ToolSpec> {
+        match self.activated_specs.lock() {
+            Ok(activated) => activated.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+}
 
 impl ToolSearchHandler {
     fn search(
@@ -193,6 +222,34 @@ impl ToolSearchHandler {
         Ok(coalesce_loadable_tool_specs(
             results.into_iter().map(|entry| entry.output.clone()),
         ))
+    }
+
+    fn activate(&self, tools: &[LoadableToolSpec]) {
+        let mut activated = match self.activated_specs.lock() {
+            Ok(activated) => activated,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for tool in tools.iter().cloned().map(activated_tool_spec) {
+            if !activated.contains(&tool) {
+                activated.push(tool);
+            }
+        }
+    }
+}
+
+fn activated_tool_spec(tool: LoadableToolSpec) -> ToolSpec {
+    match tool {
+        LoadableToolSpec::Function(mut tool) => {
+            tool.defer_loading = None;
+            ToolSpec::Function(tool)
+        }
+        LoadableToolSpec::Namespace(mut namespace) => {
+            for tool in &mut namespace.tools {
+                let codex_tools::ResponsesApiNamespaceTool::Function(tool) = tool;
+                tool.defer_loading = None;
+            }
+            ToolSpec::Namespace(namespace)
+        }
     }
 }
 
@@ -236,6 +293,33 @@ mod tests {
             .push_str(" changed");
         let changed = cache.get_or_build(changed_search_infos, ToolSearchSourceListing::Omit);
         assert!(!Arc::ptr_eq(&first, &changed));
+    }
+
+    #[test]
+    fn function_dialect_activation_removes_deferred_marker() {
+        let search_infos = vec![
+            McpHandler::new(tool_info("calendar", "create_event", "Create events"))
+                .expect("MCP tool should convert")
+                .search_info()
+                .expect("MCP handler should return search info"),
+        ];
+        let handler = ToolSearchHandler::new(search_infos, ToolSearchSourceListing::Include);
+        let tools = handler
+            .search("create event", 1)
+            .expect("search should work");
+
+        handler.activate(&tools);
+
+        let activated = handler.additional_model_visible_specs();
+        let [ToolSpec::Namespace(namespace)] = activated.as_slice() else {
+            panic!("expected one activated namespace");
+        };
+        let [ResponsesApiNamespaceTool::Function(tool)] = namespace.tools.as_slice() else {
+            panic!("expected one activated function");
+        };
+        assert_eq!(namespace.name, "mcp__calendar");
+        assert_eq!(tool.name, "create_event");
+        assert_eq!(tool.defer_loading, None);
     }
 
     #[test]

@@ -320,3 +320,76 @@ Tests and features must support Linux, macOS and Windows unless feature is expli
 
 Codex supports running connected app-server and exec-server on different operating systems. See the
 `$remote-tests` skill for details about integration testing these configurations.
+
+## DeepSeek Subagent Bridge (local fork state, 2026-08-01)
+
+This checkout is a local fork of openai/codex (`codex-rs/`) modified to run
+DeepSeek V4 Flash as a first-class provider alongside OpenAI models in the
+Codex desktop app. Design: one hybrid JSONL rollout per thread, history
+projected per target provider, and namespace/hosted tools projected to plain
+functions for DeepSeek.
+
+### Build and launch
+
+- Build only `dev-small` (never release):
+  `cd codex-rs && PATH="/opt/homebrew/bin:$PATH" cargo build -p codex-app-server --profile dev-small`
+  (incremental ~30-45s).
+- Launch via `scripts/launch-codex-with-custom-cli.command` (refuses while the
+  app is running). The launcher exports env and opens the official Codex.app;
+  `scripts/codex-app-server-wrapper.command` intercepts the `app-server`
+  invocation and execs `codex-rs/target/dev-small/codex-app-server`.
+- The running app keeps the old binary until it is fully restarted through the
+  launcher.
+
+### Keys
+
+- DeepSeek key is never stored in `config.toml`.
+  `[model_providers.deepseek]` uses `env_key = "DEEPSEEK_API_KEY"`. The launcher
+  resolves it from shell env or macOS Keychain service `codex-deepseek-api-key`
+  (`security find-generic-password -a "$USER" -s codex-deepseek-api-key -w`),
+  then exports it to the app/app-server.
+- OpenAI side uses the app's own ChatGPT login; no manual key handling.
+- Custom model catalog: `scripts/dev-home/models.json` (deepseek-v4-flash:
+  1M context, supported reasoning low/high/max), wired via
+  `model_catalog_json` in `~/.codex/config.toml`.
+
+### Local config (user home, not repo)
+
+- `~/.codex/config.toml`: top-level `model = "deepseek-v4-flash"`;
+  `[memories] extract_model/consolidation_model = "deepseek-v4-flash"` so the
+  memory writing agent does not consume GPT quota.
+- `~/.codex/.codex-global-state.json` ->
+  `electron-persisted-atom-state.enabled-reasoning-efforts` must include `max`
+  for the picker to offer it. The running app rewrites this file from memory,
+  so edit it only after quitting the app (see
+  `scripts/enable-max-reasoning.sh`).
+
+### Changes in this round (2026-08-01)
+
+- `app-server/src/request_processors/thread_processor.rs`
+  (`list_threads_common`): omitted `model_providers` no longer defaults to the
+  app server's own provider; lists all providers so OpenAI and DeepSeek
+  threads coexist in the sidebar.
+- `core/src/tools/spec_plan.rs` (`ensure_object_parameter_schema` inside
+  `project_tool_specs_for_provider`): every plain-function-dialect tool gets a
+  root `"type": "object"` when missing. Fixes DeepSeek
+  `Invalid schema for function ... got 'type: null'` (first seen on
+  `codex_app__automation_update` after tool_search activation).
+- Added `scripts/enable-max-reasoning.sh` (patches
+  `enabled-reasoning-efforts` after the app has been quit).
+
+### Pending verification / roadmap
+
+- Long conversation DS (1M) -> GPT (272K) -> DS compaction: verify the
+  ModelDownshift path in `core/src/session/turn.rs` (previous-model summary,
+  tail projection, summary quality).
+- Memory phase 1 extraction on DeepSeek (strict JSON schema may be
+  unsupported; fallback is to keep only `consolidation_model`).
+- Subagent spawn / multi-agent v2, IBKR lazy loading, and phone remote control
+  on DeepSeek threads.
+- imagegen intentionally runs on the OpenAI identity (DeepSeek has no image
+  model) and consumes GPT quota.
+- Maturity: make the app open-and-run without launcher scripts (package the
+  custom app-server + env setup into the app flow), add regression tests
+  (projection, tool schema, provider list, cross-model compaction), and
+  recompile after official app updates.

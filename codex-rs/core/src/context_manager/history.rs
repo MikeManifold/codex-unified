@@ -31,10 +31,14 @@ use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::approx_tokens_from_byte_count_i64;
 use codex_utils_output_truncation::truncate_function_output_items_with_policy;
 use codex_utils_output_truncation::truncate_text;
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::LazyLock;
+
+use super::provider_projection::ProviderProjectionTarget;
+use super::provider_projection::project_response_items;
 
 /// Transcript of thread history
 #[derive(Debug, Clone, Default)]
@@ -42,6 +46,9 @@ pub(crate) struct ContextManager {
     /// The oldest items are at the beginning of the vector. Snapshots share the vector until a
     /// caller needs to mutate it, avoiding deep copies for read-only history consumers.
     items: Arc<Vec<ResponseItem>>,
+    /// Native response-item provenance keyed by the durable turn ID already stamped on items.
+    /// Kept separately so provider routing metadata never leaks into a provider's wire payload.
+    provider_by_turn: Arc<HashMap<String, String>>,
     /// Bumped whenever history is rewritten, such as compaction or rollback.
     history_version: u64,
     token_info: Option<TokenUsageInfo>,
@@ -64,6 +71,7 @@ impl ContextManager {
     pub(crate) fn new() -> Self {
         Self {
             items: Arc::new(Vec::new()),
+            provider_by_turn: Arc::new(HashMap::new()),
             history_version: 0,
             token_info: TokenUsageInfo::new_or_append(
                 &None, &None, /*model_context_window*/ None,
@@ -138,10 +146,44 @@ impl ContextManager {
         }
     }
 
+    pub(crate) fn record_provider_for_turn(&mut self, turn_id: &str, provider_id: &str) {
+        if turn_id.is_empty() || provider_id.is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut self.provider_by_turn)
+            .insert(turn_id.to_string(), provider_id.to_string());
+    }
+
+    pub(crate) fn set_provider_by_turn(&mut self, provider_by_turn: HashMap<String, String>) {
+        self.provider_by_turn = Arc::new(provider_by_turn);
+    }
+
+    pub(crate) fn provider_by_turn(&self) -> HashMap<String, String> {
+        (*self.provider_by_turn).clone()
+    }
+
     /// Returns the history prepared for sending to the model. This applies a proper
     /// normalization and drops un-suited items. Unsupported image and audio content
     /// is stripped from messages and tool outputs according to `input_modalities`.
+    #[cfg(test)]
     pub(crate) fn for_prompt(mut self, input_modalities: &[InputModality]) -> Vec<ResponseItem> {
+        self.normalize_history(input_modalities);
+        Arc::unwrap_or_clone(self.items)
+    }
+
+    /// Returns history projected into the target provider's accepted Responses item dialect.
+    /// Items from the same provider remain native; only foreign DeepSeek/OpenAI turns are lowered.
+    pub(crate) fn for_prompt_for_provider(
+        mut self,
+        input_modalities: &[InputModality],
+        target: ProviderProjectionTarget<'_>,
+    ) -> Vec<ResponseItem> {
+        let items = Arc::unwrap_or_clone(self.items);
+        self.items = Arc::new(project_response_items(
+            items,
+            self.provider_by_turn.as_ref(),
+            target,
+        ));
         self.normalize_history(input_modalities);
         Arc::unwrap_or_clone(self.items)
     }
