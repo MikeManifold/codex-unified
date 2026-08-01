@@ -331,9 +331,11 @@ functions for DeepSeek.
 
 ### Build and launch
 
-- Build only `dev-small` (never release):
+- Iteration builds use `dev-small`:
   `cd codex-rs && PATH="/opt/homebrew/bin:$PATH" cargo build -p codex-app-server --profile dev-small`
-  (incremental ~30-45s).
+  (incremental ~30-45s). The release build is
+  `cargo build --release -p codex-app-server` (~15 min, thin LTO) and the
+  wrapper points to `codex-rs/target/release/codex-app-server`.
 - Launch via `scripts/launch-codex-with-custom-cli.command` (refuses while the
   app is running). The launcher exports env and opens the official Codex.app;
   `scripts/codex-app-server-wrapper.command` intercepts the `app-server`

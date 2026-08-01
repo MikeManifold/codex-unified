@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo_root="/Users/mike/Documents/个人diy/codex-deepseek-fork"
-custom_app_server="$repo_root/codex-rs/target/dev-small/codex-app-server"
+custom_app_server="$repo_root/codex-rs/target/release/codex-app-server"
 bundled_codex="/Applications/Codex.app/Contents/Resources/codex"
 
 app_server_requested=false
