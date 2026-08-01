@@ -7,6 +7,8 @@ use super::*;
 use crate::agent_communication::AgentCommunicationContext;
 use crate::agent_communication::AgentCommunicationKind;
 use crate::tools::context::FunctionToolOutput;
+use crate::tools::spec_plan::uses_plain_function_tool_dialect;
+use crate::tools::spec_plan::DEEPSEEK_PROVIDER_ID;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MessageDeliveryMode {
@@ -99,6 +101,13 @@ pub(crate) async fn handle_message_string_tool(
         message,
         &source,
         mode.trigger_turn(),
+        uses_plain_function_tool_dialect(turn.as_ref())
+            || session
+                .services
+                .agent_control
+                .get_agent_config_snapshot(receiver_thread_id)
+                .await
+                .is_some_and(|snapshot| snapshot.model_provider_id == DEEPSEEK_PROVIDER_ID),
     );
     let kind = match mode {
         MessageDeliveryMode::QueueOnly => AgentCommunicationKind::Message,

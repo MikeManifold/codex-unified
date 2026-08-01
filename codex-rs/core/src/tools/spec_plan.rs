@@ -74,6 +74,7 @@ use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
+use codex_tools::ResponsesApiTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolCall as ExtensionToolCall;
 use codex_tools::ToolEnvironmentMode;
@@ -87,6 +88,8 @@ use codex_tools::can_request_original_image_detail;
 use codex_tools::collect_code_mode_exec_prompt_tool_definitions;
 use codex_tools::collect_request_plugin_install_entries;
 use codex_tools::default_namespace_description;
+use codex_tools::JsonSchemaPrimitiveType;
+use codex_tools::JsonSchemaType;
 use codex_tools::request_user_input_available_modes;
 use codex_tools::shell_command_backend_for_features;
 use codex_tools::shell_type_for_model_and_features;
@@ -97,10 +100,12 @@ use std::collections::HashSet;
 use std::collections::btree_map::Entry;
 use std::sync::Arc;
 use tracing::instrument;
+use tracing::warn;
 
 const MULTI_AGENT_V2_NAMESPACE_DESCRIPTION: &str = "Tools for spawning and managing sub-agents.";
 const IMAGE_GEN_NAMESPACE: &str = "image_gen";
 const IMAGEGEN_TOOL_NAME: &str = "imagegen";
+pub(crate) const DEEPSEEK_PROVIDER_ID: &str = "deepseek";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
@@ -339,8 +344,14 @@ pub(crate) fn finalize_tool_router(
 
     let code_mode_tool_names = register_code_mode_executors(turn_context, &mut registry);
 
-    let model_visible_specs =
-        build_model_visible_specs(turn_context, &registry, &code_mode_tool_names, hosted_specs);
+    let plain_function_dialect = uses_plain_function_tool_dialect(turn_context);
+    if plain_function_dialect {
+        registry.add_plain_function_aliases();
+    }
+    let model_visible_specs = project_tool_specs_for_provider(
+        build_model_visible_specs(turn_context, &registry, &code_mode_tool_names, hosted_specs),
+        plain_function_dialect,
+    );
     ToolRouter::from_parts(registry, model_visible_specs)
 }
 
@@ -398,6 +409,128 @@ fn build_model_visible_specs(
             namespace_tools_enabled(turn_context) || !matches!(spec, ToolSpec::Namespace(_))
         })
         .collect()
+}
+
+pub(crate) fn uses_plain_function_tool_dialect(turn_context: &TurnContext) -> bool {
+    turn_context.config.model_provider_id == DEEPSEEK_PROVIDER_ID
+}
+
+pub(crate) fn plain_function_alias(tool_name: &ToolName) -> ToolName {
+    match tool_name.namespace.as_deref() {
+        Some(namespace) => {
+            const MAX_FUNCTION_NAME_BYTES: usize = 64;
+            let raw = format!("{namespace}__{}", tool_name.name);
+            if raw.len() <= MAX_FUNCTION_NAME_BYTES {
+                return ToolName::plain(raw);
+            }
+
+            let hash = raw
+                .as_bytes()
+                .iter()
+                .fold(0xcbf29ce484222325_u64, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+                });
+            let suffix = format!("__{hash:016x}");
+            let mut prefix_len = MAX_FUNCTION_NAME_BYTES - suffix.len();
+            while !raw.is_char_boundary(prefix_len) {
+                prefix_len -= 1;
+            }
+            ToolName::plain(format!("{}{suffix}", &raw[..prefix_len]))
+        }
+        None => tool_name.clone(),
+    }
+}
+
+pub(crate) fn project_tool_specs_for_provider(
+    specs: Vec<ToolSpec>,
+    plain_function_dialect: bool,
+) -> Vec<ToolSpec> {
+    if !plain_function_dialect {
+        return specs;
+    }
+
+    let direct_names = specs
+        .iter()
+        .filter(|spec| !matches!(spec, ToolSpec::Namespace(_)))
+        .map(|spec| spec.name().to_string())
+        .collect::<HashSet<_>>();
+    let mut alias_counts = HashMap::<String, usize>::new();
+    for spec in &specs {
+        let ToolSpec::Namespace(namespace) = spec else {
+            continue;
+        };
+        for tool in &namespace.tools {
+            let ResponsesApiNamespaceTool::Function(tool) = tool;
+            let alias = plain_function_alias(&ToolName::namespaced(
+                namespace.name.clone(),
+                tool.name.clone(),
+            ));
+            *alias_counts.entry(alias.name).or_default() += 1;
+        }
+    }
+
+    specs
+        .into_iter()
+        .flat_map(|spec| match spec {
+            ToolSpec::Namespace(namespace) => namespace
+                .tools
+                .into_iter()
+                .filter_map(|tool| {
+                    let ResponsesApiNamespaceTool::Function(mut tool) = tool;
+                    let original_name = tool.name.clone();
+                    let alias = plain_function_alias(&ToolName::namespaced(
+                        namespace.name.clone(),
+                        tool.name,
+                    ));
+                    if direct_names.contains(&alias.name)
+                        || alias_counts.get(&alias.name).copied().unwrap_or_default() != 1
+                    {
+                        warn!(
+                            "Skipping namespaced tool `{}.{}`: projected function alias `{}` is ambiguous",
+                            namespace.name, original_name, alias.name
+                        );
+                        return None;
+                    }
+                    tool.name = alias.name;
+                    tool.defer_loading = None;
+                    Some(ToolSpec::Function(ensure_object_parameter_schema(tool)))
+                })
+                .collect::<Vec<_>>(),
+            ToolSpec::ToolSearch {
+                description,
+                parameters,
+                ..
+            } => vec![ToolSpec::Function(ensure_object_parameter_schema(
+                ResponsesApiTool {
+                    name: TOOL_SEARCH_TOOL_NAME.to_string(),
+                    description,
+                    strict: false,
+                    defer_loading: None,
+                    parameters,
+                    output_schema: None,
+                },
+            ))],
+            ToolSpec::Function(mut tool) => {
+                tool.defer_loading = None;
+                vec![ToolSpec::Function(ensure_object_parameter_schema(tool))]
+            }
+            ToolSpec::WebSearch { .. } | ToolSpec::Freeform(_) => vec![spec],
+        })
+        .collect()
+}
+
+/// DeepSeek (and other strict Responses providers) reject function schemas whose
+/// root `type` is missing or `null`; OpenAI tolerates the omission. Namespace and
+/// MCP tool definitions frequently carry only `properties`, or a composition
+/// root (`oneOf`/`anyOf`) with object variants (e.g. the app's
+/// `codex_app__automation_update` uses `$defs` + `oneOf`), so make sure every
+/// function in the plain-function dialect has a root `"type": "object"` unless
+/// the root is a bare `$ref`.
+fn ensure_object_parameter_schema(mut tool: ResponsesApiTool) -> ResponsesApiTool {
+    if tool.parameters.schema_type.is_none() && tool.parameters.schema_ref.is_none() {
+        tool.parameters.schema_type = Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object));
+    }
+    tool
 }
 
 fn spec_for_model_request(

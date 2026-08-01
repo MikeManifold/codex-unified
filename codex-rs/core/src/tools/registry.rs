@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -251,6 +253,7 @@ pub(crate) struct RegisteredTool {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: IndexMap<ToolName, RegisteredTool>,
+    aliases: HashMap<ToolName, ToolName>,
 }
 
 impl ToolRegistry {
@@ -346,7 +349,28 @@ impl ToolRegistry {
     }
 
     pub(crate) fn remove(&mut self, tool_name: &ToolName) -> Option<Arc<dyn CoreToolRuntime>> {
+        self.aliases
+            .retain(|alias, canonical| alias != tool_name && canonical != tool_name);
         self.tools.shift_remove(tool_name).map(|tool| tool.runtime)
+    }
+
+    pub(crate) fn add_plain_function_aliases(&mut self) {
+        let mut aliases = HashMap::new();
+        let mut ambiguous_aliases = HashSet::new();
+        for name in self.tools.keys() {
+            let alias = crate::tools::spec_plan::plain_function_alias(name);
+            if alias == *name
+                || self.tools.contains_key(&alias)
+                || ambiguous_aliases.contains(&alias)
+            {
+                continue;
+            }
+            if aliases.insert(alias.clone(), name.clone()).is_some() {
+                aliases.remove(&alias);
+                ambiguous_aliases.insert(alias);
+            }
+        }
+        self.aliases = aliases;
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = &RegisteredTool> {
@@ -398,7 +422,8 @@ impl ToolRegistry {
     }
 
     pub(crate) fn tool(&self, name: &ToolName) -> Option<Arc<dyn CoreToolRuntime>> {
-        self.tools.get(name).map(|tool| Arc::clone(&tool.runtime))
+        let canonical = self.aliases.get(name).unwrap_or(name);
+        self.tools.get(canonical).map(|tool| Arc::clone(&tool.runtime))
     }
 
     #[cfg(test)]
@@ -410,7 +435,8 @@ impl ToolRegistry {
 
     #[cfg(test)]
     pub(crate) fn tool_exposure(&self, name: &ToolName) -> Option<ToolExposure> {
-        self.tools.get(name).map(|tool| tool.exposure)
+        let canonical = self.aliases.get(name).unwrap_or(name);
+        self.tools.get(canonical).map(|tool| tool.exposure)
     }
 
     pub(crate) fn create_diff_consumer(
@@ -421,7 +447,8 @@ impl ToolRegistry {
     }
 
     pub(crate) fn supports_parallel_tool_calls(&self, name: &ToolName) -> Option<bool> {
-        let tool = self.tools.get(name)?;
+        let canonical = self.aliases.get(name).unwrap_or(name);
+        let tool = self.tools.get(canonical)?;
         Some(tool.exposure != ToolExposure::Hidden && tool.runtime.supports_parallel_tool_calls())
     }
 

@@ -8,6 +8,9 @@ use crate::agent_communication::AgentCommunicationKind;
 use crate::tools::handlers::multi_agents_spec::SpawnAgentToolOptions;
 use crate::tools::handlers::multi_agents_spec::create_spawn_agent_tool_v2;
 use crate::tools::handlers::multi_agents_v2::message_tool::message_content;
+use crate::tools::spec_plan::uses_plain_function_tool_dialect;
+use crate::tools::spec_plan::DEEPSEEK_PROVIDER_ID;
+use codex_model_provider::provider_id_for_model_slug;
 use codex_protocol::AgentPath;
 use codex_tools::ToolSpec;
 
@@ -111,6 +114,13 @@ async fn handle_spawn_agent(
         message,
         &source,
         /*trigger_turn*/ true,
+        uses_plain_function_tool_dialect(turn.as_ref())
+            || config.model_provider_id == DEEPSEEK_PROVIDER_ID
+            || config
+                .model
+                .as_deref()
+                .and_then(provider_id_for_model_slug)
+                .is_some_and(|provider| provider == DEEPSEEK_PROVIDER_ID),
     );
     let context = AgentCommunicationContext::new(AgentCommunicationKind::Spawn, session.thread_id);
     let spawned_agent = Box::pin(

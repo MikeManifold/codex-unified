@@ -60,11 +60,14 @@ fn communication_from_tool_message(
     message: String,
     source: &crate::tools::context::ToolCallSource,
     trigger_turn: bool,
+    plaintext_dialect: bool,
 ) -> InterAgentCommunication {
-    if !matches!(
-        source,
-        crate::tools::context::ToolCallSource::DirectPlaintextMessage
-    ) {
+    if !plaintext_dialect
+        && !matches!(
+            source,
+            crate::tools::context::ToolCallSource::DirectPlaintextMessage
+        )
+    {
         return InterAgentCommunication::new_encrypted(
             author,
             recipient,
@@ -82,3 +85,7 @@ fn communication_from_tool_message(
         InterAgentMessage::new(message_type, recipient.clone(), author.clone(), message).render();
     InterAgentCommunication::new(author, recipient, Vec::new(), content, trigger_turn)
 }
+
+#[cfg(test)]
+#[path = "multi_agents_v2_tests.rs"]
+mod tests;
