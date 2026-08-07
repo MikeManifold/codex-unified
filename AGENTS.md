@@ -395,3 +395,15 @@ functions for DeepSeek.
   custom app-server + env setup into the app flow), add regression tests
   (projection, tool schema, provider list, cross-model compaction), and
   recompile after official app updates.
+
+## Codex App 平台问题维护
+
+本线程（DeepSeek 子代理桥开发调试，019fbd29）正式承接 Codex 桌面 App
+平台问题的排查与登记（工具注册丢失、thread 工具异常等）。
+
+- 登记文件：`/Users/mike/Documents/个人diy/codex-app-known-issues.md`
+  （现象 / 影响 / 复现 / 规避四段式追加，凭据不写入）。
+- 已知条目（待修）：
+  `2026-08-03 wait_threads 偶发 "No handler registered for tool:
+  codex_app.wait_threads"` —— 重试与 tool_search 均不恢复，数小时后自愈；
+  临时规避用 `read_thread` 短轮询（间隔 ≤60s），避免长 sleep。
