@@ -5,6 +5,7 @@ on:
   push:
     tags:
       - "v*"
+      - "rust-v*"
 
 jobs:
   build:
