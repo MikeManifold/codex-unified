@@ -398,7 +398,7 @@ functions for DeepSeek.
 
 ## Codex App 平台问题维护
 
-本线程（DeepSeek 子代理桥开发调试，019fbd29）正式承接 Codex 桌面 App
+本线程（个人DIY·Codex平台与DS子代理，019fbd29）正式承接 Codex 桌面 App
 平台问题的排查与登记（工具注册丢失、thread 工具异常等）。
 
 - 登记文件：`/Users/mike/Documents/个人diy/codex-app-known-issues.md`
