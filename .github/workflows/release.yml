@@ -1,0 +1,29 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: codex-rs
+      - name: Build codex-app-server (release)
+        run: cargo build --release -p codex-app-server
+        working-directory: codex-rs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codex-app-server-macos
+          path: codex-rs/target/release/codex-app-server
+      - name: Publish release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: codex-rs/target/release/codex-app-server
