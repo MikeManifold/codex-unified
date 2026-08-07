@@ -1,0 +1,3 @@
+{"timestamp":"2026-08-01T00:01:00.000Z","type":"turn_context","payload":{"turn_id":"gpt-turn","cwd":"/tmp","approval_policy":"never","sandbox_policy":{"type":"danger-full-access"},"model":"gpt-5.6","model_provider":"openai","summary":"auto"}}
+{"timestamp":"2026-08-01T00:01:01.000Z","type":"response_item","payload":{"type":"reasoning","id":"rs_tagged_openai","summary":[],"content":null,"encrypted_content":"encrypted-oai-state","internal_chat_message_metadata_passthrough":{"turn_id":"gpt-turn"}}}
+{"timestamp":"2026-08-01T00:01:02.000Z","type":"response_item","payload":{"type":"message","id":"msg_tagged_openai","role":"assistant","content":[{"type":"output_text","text":"tagged oai answer"}],"internal_chat_message_metadata_passthrough":{"turn_id":"gpt-turn"}}}
