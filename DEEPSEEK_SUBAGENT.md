@@ -18,3 +18,7 @@ The launcher reads `DEEPSEEK_API_KEY` from its current environment first. If it 
 ## Roll back
 
 Quit Codex Desktop and start it normally from `/Applications`. The application bundle is never modified, so its code signature and built-in CLI remain untouched.
+
+For the fork-level change descriptions (what/why/files), see the README
+["Changes in this fork"](README.md#changes-in-this-fork) section; this file
+only covers the technical setup details above.

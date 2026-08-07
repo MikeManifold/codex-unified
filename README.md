@@ -1,81 +1,87 @@
-<p align="center"><strong>Codex CLI</strong> is a coding agent from OpenAI that runs locally on your computer.
-<p align="center">
-  <img src="https://github.com/openai/codex/blob/main/.github/codex-cli-splash.png" alt="Codex CLI splash" width="80%" />
-</p>
-</br>
-If you want Codex in your code editor (VS Code, Cursor, Windsurf), <a href="https://developers.openai.com/codex/ide">install in your IDE.</a>
-</br>If you want the desktop app experience, run <code>codex app</code> or visit <a href="https://chatgpt.com/codex?app-landing-page=true">the Codex App page</a>.
-</br>If you are looking for the <em>cloud-based agent</em> from OpenAI, <strong>Codex Web</strong>, go to <a href="https://chatgpt.com/codex">chatgpt.com/codex</a>.</p>
+# Codex Unified
 
----
+**One Codex. Official models, custom models, one environment.**
 
-## Quickstart
+A personal fork of [OpenAI Codex](https://github.com/openai/codex) (baseline `rust-v0.146.0-alpha.9.2`) that unifies GPT and third-party models (DeepSeek V4 Flash) into a single Codex environment.
 
-### Installing and running Codex CLI
+<details open>
+<summary><b>🌐 English</b></summary>
 
-Run the following on Mac or Linux to install Codex CLI:
+## Before vs now
 
-```shell
-curl -fsSL https://chatgpt.com/codex/install.sh | sh
+| | Before (fragmented) | Now (unified) |
+|---|---|---|
+| Context / history | Each model keeps its own conversation; no shared history | One hybrid JSONL per thread, projected per provider — switch models and keep talking |
+| Cross-calling | Models cannot call each other as subagents or hand off conversations | GPT can spawn DeepSeek subagents; DeepSeek can use OpenAI-hosted tools |
+| Tools / environment | Third-party models miss official tools, connectors, skills | DeepSeek shares the same skills, plugins, MCP/connector tools, files, memory, thread list |
+| Remote | Remote sessions are split per model | Remote control drives DeepSeek conversations too, from your phone or other devices |
+| Experience | Separate entries, separate workflows | One app, one sidebar, one continuous workflow |
+
+## What's different
+
+- **Coexistence** — GPT and DeepSeek live side by side, switchable per thread.
+- **Cross-calling** — GPT ⇄ DeepSeek as subagents or conversation handoffs; each side bills to its own account/key.
+- **Shared resources** — same skills, plugins, MCP servers, connectors, filesystem, memory, and thread list.
+- **App untouched** — the app bundle is never modified; only the app-server binary is replaced via `CODEX_CLI_PATH`.
+
+## Build & run
+
+```sh
+cd codex-rs
+cargo build -p codex-app-server --profile dev-small   # fast iteration
+cargo build --release -p codex-app-server             # release (~15 min)
 ```
 
-Run the following on Windows to install Codex CLI:
+DeepSeek API key lives in macOS Keychain (`codex-deepseek-api-key`). After login, just open the Codex app (the LaunchAgent sets env), or run `scripts/launch-codex-with-custom-cli.command`.
 
-```shell
-powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
-```
+Details: [DEEPSEEK_SUBAGENT.md](DEEPSEEK_SUBAGENT.md)
 
-The standalone installers download from `https://releases.openai.com/codex` by default and fall back to GitHub Releases if a metadata or asset download is unavailable. To force GitHub Releases, set `CODEX_INSTALLER_USE_RELEASES_OPENAI_COM` to `false` (`0` and `no` are also accepted):
+## Credits
 
-```shell
-curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_INSTALLER_USE_RELEASES_OPENAI_COM=false sh
-```
-
-```powershell
-$env:CODEX_INSTALLER_USE_RELEASES_OPENAI_COM='false'; irm https://chatgpt.com/codex/install.ps1 | iex
-```
-
-Codex CLI can also be installed via the following package managers:
-
-```shell
-# Install using npm
-npm install -g @openai/codex
-```
-
-```shell
-# Install using Homebrew
-brew install --cask codex
-```
-
-Then simply run `codex` to get started.
-
-<details>
-<summary>You can also go to the <a href="https://github.com/openai/codex/releases/latest">latest GitHub Release</a> and download the appropriate binary for your platform.</summary>
-
-Each GitHub Release contains many executables, but in practice, you likely want one of these:
-
-- macOS
-  - Apple Silicon/arm64: `codex-aarch64-apple-darwin.tar.gz`
-  - x86_64 (older Mac hardware): `codex-x86_64-apple-darwin.tar.gz`
-- Linux
-  - x86_64: `codex-x86_64-unknown-linux-musl.tar.gz`
-  - arm64: `codex-aarch64-unknown-linux-musl.tar.gz`
-
-Each archive contains a single entry with the platform baked into the name (e.g., `codex-x86_64-unknown-linux-musl`), so you likely want to rename it to `codex` after extracting it.
+Based on [OpenAI Codex](https://github.com/openai/codex) (Apache-2.0).
 
 </details>
 
-### Using Codex with your ChatGPT plan
+<details>
+<summary><b>🌐 中文版</b></summary>
 
-Run `codex` and select **Sign in with ChatGPT**. We recommend signing into your ChatGPT account to use Codex as part of your Plus, Pro, Business, Edu, or Enterprise plan. [Learn more about what's included in your ChatGPT plan](https://help.openai.com/en/articles/11369540-codex-in-chatgpt).
+# Codex Unified
 
-You can also use Codex with an API key, but this requires [additional setup](https://developers.openai.com/codex/auth#sign-in-with-an-api-key).
+**一个 Codex。官方模型、自定义模型、同一套环境。**
 
-## Docs
+基于 [OpenAI Codex](https://github.com/openai/codex) 的个人分支（基线 `rust-v0.146.0-alpha.9.2`）：把 GPT 和第三方模型（DeepSeek V4 Flash）统一进同一个 Codex 环境。
 
-- [**Codex Documentation**](https://developers.openai.com/codex)
-- [**Contributing**](./docs/contributing.md)
-- [**Installing & building**](./docs/install.md)
-- [**Open source fund**](./docs/open-source-fund.md)
+## 之前 vs 现在
 
-This repository is licensed under the [Apache-2.0 License](LICENSE).
+| | 之前（割裂） | 现在（统一） |
+|---|---|---|
+| 上下文 / 历史 | 各模型各的对话，不共享历史 | 每线程一份混合 JSONL，按 provider 投影——切换模型接着聊 |
+| 互相调用 | 不能互相作为子代理 / 对话接力 | GPT 可派 DeepSeek 子代理；DeepSeek 也能用 OpenAI 托管工具 |
+| 工具 / 环境 | 第三方模型用不上官方工具、连接器、skills | DeepSeek 共享同一套 skills、插件、MCP/连接器、文件、记忆、线程列表 |
+| 远程 | 远程会话按模型割裂 | 远程控制也能驱动 DeepSeek 会话，手机/其他设备可用 |
+| 体验 | 多个入口、多个工作流 | 一个 App、一个侧边栏、一条连续工作流 |
+
+## 和上游的区别
+
+- **共存**：GPT 与 DeepSeek 同在一个 App、一个侧边栏，按线程自由切换。
+- **互相调用**：GPT ⇄ DeepSeek 可作子代理或对话接力；两边各自走自己的账户/key 计费。
+- **共享资源**：skills、插件、MCP 服务、连接器、文件系统、记忆、线程列表完全共享。
+- **App 不动**：不修改 App 包体，只通过 `CODEX_CLI_PATH` 替换 app-server 二进制。
+
+## 构建与运行
+
+```sh
+cd codex-rs
+cargo build -p codex-app-server --profile dev-small   # 快速迭代
+cargo build --release -p codex-app-server             # 发布（约 15 分钟）
+```
+
+DeepSeek key 存在 macOS Keychain（`codex-deepseek-api-key`）。登录后直接点 App 图标即可（LaunchAgent 已设环境变量），或用 `scripts/launch-codex-with-custom-cli.command`。
+
+详见 [DEEPSEEK_SUBAGENT.md](DEEPSEEK_SUBAGENT.md)。
+
+## 致谢
+
+基于 [OpenAI Codex](https://github.com/openai/codex)（Apache-2.0）。
+
+</details>
