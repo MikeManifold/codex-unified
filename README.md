@@ -4,6 +4,8 @@
 
 A personal fork of [OpenAI Codex](https://github.com/openai/codex) (baseline `rust-v0.146.0-alpha.9.2`) that unifies GPT and third-party models (DeepSeek V4 Flash) into a single Codex environment.
 
+![Codex Unified](docs/screenshot.png)
+
 <details open>
 <summary><b>🌐 English</b></summary>
 
