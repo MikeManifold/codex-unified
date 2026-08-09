@@ -470,8 +470,6 @@ impl Session {
         // todo(aibrahim): store this state somewhere else so we don't need to mut config
         let config = session_configuration.original_config_do_not_use.clone();
         let mut per_turn_config = (*config).clone();
-        per_turn_config.model_provider_id = session_configuration.model_provider_id.clone();
-        per_turn_config.model_provider = session_configuration.provider.clone();
         per_turn_config.cwd = cwd;
         let workspace_roots = session_configuration.primary_workspace_roots();
         per_turn_config.workspace_roots = workspace_roots.clone();
@@ -559,6 +557,21 @@ impl Session {
         );
 
         let mut per_turn_config = per_turn_config;
+        let provider =
+            match codex_model_provider_info::provider_id_for_model_slug(collaboration_mode.model())
+            {
+                Some(provider_id) if provider_id != per_turn_config.model_provider_id.as_str() => {
+                    if let Some(provider_info) = per_turn_config.model_providers.get(provider_id) {
+                        let provider_info = provider_info.clone();
+                        per_turn_config.model_provider_id = provider_id.to_string();
+                        per_turn_config.model_provider = provider_info.clone();
+                        create_model_provider(provider_info, auth_manager.clone())
+                    } else {
+                        provider
+                    }
+                }
+                _ => provider,
+            };
         super::token_budget::apply_model_defaults(&mut per_turn_config, &model_info);
         per_turn_config.service_tier = get_service_tier(
             per_turn_config.service_tier,

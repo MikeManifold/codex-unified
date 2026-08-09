@@ -392,13 +392,14 @@ fn deepseek_projection_does_not_orphan_dropped_custom_tool_outputs() {
     let mut items = Vec::new();
     items.extend(custom_tool_pair("gpt-turn", "call_exec_1", "exec"));
     items.extend(custom_tool_pair("gpt-turn", "call_exec_2", "exec"));
-    items.extend(custom_tool_pair("gpt-turn", "call_apply_patch_1", "apply_patch"));
+    items.extend(custom_tool_pair(
+        "gpt-turn",
+        "call_apply_patch_1",
+        "apply_patch",
+    ));
 
-    let projected = project_response_items(
-        items,
-        &providers,
-        ProviderProjectionTarget::new("deepseek"),
-    );
+    let projected =
+        project_response_items(items, &providers, ProviderProjectionTarget::new("deepseek"));
 
     let remaining_calls: Vec<&str> = projected
         .iter()
@@ -431,11 +432,8 @@ fn deepseek_projection_drops_local_shell_outputs_with_their_calls() {
     items.extend(local_shell_pair("gpt-turn", "call_shell_1"));
     items.extend(function_pair("gpt-turn", "fc_native_1", "call_fn_1"));
 
-    let projected = project_response_items(
-        items,
-        &providers,
-        ProviderProjectionTarget::new("deepseek"),
-    );
+    let projected =
+        project_response_items(items, &providers, ProviderProjectionTarget::new("deepseek"));
 
     let remaining_function_outputs: Vec<&str> = projected
         .iter()

@@ -7,8 +7,8 @@ use super::*;
 use crate::agent_communication::AgentCommunicationContext;
 use crate::agent_communication::AgentCommunicationKind;
 use crate::tools::context::FunctionToolOutput;
-use crate::tools::spec_plan::uses_plain_function_tool_dialect;
 use crate::tools::spec_plan::DEEPSEEK_PROVIDER_ID;
+use crate::tools::spec_plan::uses_plain_function_tool_dialect;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MessageDeliveryMode {

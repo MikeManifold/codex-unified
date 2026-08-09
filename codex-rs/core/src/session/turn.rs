@@ -1178,9 +1178,9 @@ async fn run_auto_compact(
     // context keeps the target (OpenAI) provider but carries the DeepSeek
     // model slug, which the OpenAI backend rejects. Gate on the compacting
     // model's own provider: DeepSeek histories must compact locally.
-    let compact_model_is_deepseek = codex_model_provider_info::provider_id_for_model_slug(
-        &turn_context.model_info.slug,
-    ) == Some(codex_model_provider_info::DEEPSEEK_PROVIDER_ID);
+    let compact_model_is_deepseek =
+        codex_model_provider_info::provider_id_for_model_slug(&turn_context.model_info.slug)
+            == Some(codex_model_provider_info::DEEPSEEK_PROVIDER_ID);
     if !compact_model_is_deepseek && should_use_remote_compact_task(turn_context.provider.info()) {
         if turn_context
             .config

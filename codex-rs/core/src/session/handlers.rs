@@ -147,14 +147,6 @@ async fn thread_settings_update(
         collaboration_mode,
         personality,
     } = thread_settings;
-    let model_for_provider = model.as_deref().or_else(|| {
-        collaboration_mode
-            .as_ref()
-            .map(codex_protocol::config_types::CollaborationMode::model)
-    });
-    let model_provider = sess
-        .model_provider_selection_for_model(model_for_provider)
-        .await;
     let collaboration_mode = match collaboration_mode {
         Some(collaboration_mode) => collaboration_mode,
         None => {
@@ -177,7 +169,6 @@ async fn thread_settings_update(
         active_permission_profile,
         windows_sandbox_level,
         collaboration_mode: Some(collaboration_mode),
-        model_provider,
         reasoning_summary: summary,
         service_tier,
         personality,

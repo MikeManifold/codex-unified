@@ -1417,6 +1417,7 @@ impl Session {
     ) -> Option<PreviousTurnSettings> {
         let rollout_reconstruction::RolloutReconstruction {
             mut history,
+            provider_by_turn,
             previous_turn_settings,
             reference_context_item,
             world_state_baseline,
@@ -1436,6 +1437,7 @@ impl Session {
         {
             let mut state = self.state.lock().await;
             state.replace_history(history, reference_context_item);
+            state.history.set_provider_by_turn(provider_by_turn);
             if let Some(world_state) = world_state_baseline {
                 state.history.set_world_state_baseline(world_state);
             }
@@ -1482,6 +1484,37 @@ impl Session {
 
         let mut state = self.state.lock().await;
         state.set_auto_compact_window_estimated_prefill(tokens);
+    }
+
+    pub(crate) fn model_client_for_turn(&self, turn_context: &TurnContext) -> ModelClient {
+        let config = turn_context.config.as_ref();
+        ModelClient::new(
+            Some(Arc::clone(&self.services.auth_manager)),
+            if config.features.enabled(Feature::UseAgentIdentity) {
+                codex_login::auth::AgentIdentityAuthPolicy::ChatGptAuth
+            } else {
+                codex_login::auth::AgentIdentityAuthPolicy::JwtOnly
+            },
+            self.thread_id(),
+            turn_context.provider.info().clone(),
+            turn_context.session_source.clone(),
+            turn_context.originator.clone(),
+            config.model_verbosity,
+            config.features.enabled(Feature::EnableRequestCompression),
+            config.features.enabled(Feature::RuntimeMetrics),
+            Self::build_model_client_beta_features_header(config),
+            config
+                .features
+                .enabled(Feature::ConcurrentReasoningSummaries),
+            self.services.attestation_provider.clone(),
+            config.http_client_factory(),
+        )
+        .with_prompt_cache_key_override(
+            crate::guardian::prompt_cache_key_override_for_review_session(
+                &turn_context.session_source,
+                turn_context.parent_thread_id,
+            ),
+        )
     }
 
     fn last_token_info_from_rollout(rollout_items: &[RolloutItem]) -> Option<TokenUsageInfo> {
@@ -2954,6 +2987,14 @@ impl Session {
         let items = items.as_ref();
         {
             let mut state = self.state.lock().await;
+            // Keep the live history's provider provenance in sync with the
+            // TurnContext persisted to the rollout. This lets a later turn
+            // project DeepSeek and OpenAI response items correctly before a
+            // session is reconstructed from JSONL.
+            state.history.record_provider_for_turn(
+                &turn_context.sub_id,
+                &turn_context.config.model_provider_id,
+            );
             state.current_time_reminder.note_recorded_items(items);
             state.record_items(
                 items.iter(),

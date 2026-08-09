@@ -147,6 +147,10 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         })
     }
 
+    fn additional_model_visible_specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
     /// Creates an optional consumer for streamed tool argument diffs.
     fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> {
         None
@@ -408,6 +412,13 @@ impl ToolRegistry {
         namespaces
     }
 
+    pub(crate) fn additional_model_visible_specs(&self) -> Vec<ToolSpec> {
+        self.tools
+            .values()
+            .flat_map(|tool| tool.runtime.additional_model_visible_specs())
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
         Self::from_tools(std::iter::empty())
@@ -423,7 +434,9 @@ impl ToolRegistry {
 
     pub(crate) fn tool(&self, name: &ToolName) -> Option<Arc<dyn CoreToolRuntime>> {
         let canonical = self.aliases.get(name).unwrap_or(name);
-        self.tools.get(canonical).map(|tool| Arc::clone(&tool.runtime))
+        self.tools
+            .get(canonical)
+            .map(|tool| Arc::clone(&tool.runtime))
     }
 
     #[cfg(test)]

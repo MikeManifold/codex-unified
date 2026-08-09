@@ -72,6 +72,8 @@ use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::MultiAgentVersion;
+use codex_tools::JsonSchemaPrimitiveType;
+use codex_tools::JsonSchemaType;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
@@ -88,8 +90,6 @@ use codex_tools::can_request_original_image_detail;
 use codex_tools::collect_code_mode_exec_prompt_tool_definitions;
 use codex_tools::collect_request_plugin_install_entries;
 use codex_tools::default_namespace_description;
-use codex_tools::JsonSchemaPrimitiveType;
-use codex_tools::JsonSchemaType;
 use codex_tools::request_user_input_available_modes;
 use codex_tools::shell_command_backend_for_features;
 use codex_tools::shell_type_for_model_and_features;
@@ -352,7 +352,7 @@ pub(crate) fn finalize_tool_router(
         build_model_visible_specs(turn_context, &registry, &code_mode_tool_names, hosted_specs),
         plain_function_dialect,
     );
-    ToolRouter::from_parts(registry, model_visible_specs)
+    ToolRouter::from_projected_parts(registry, model_visible_specs, plain_function_dialect)
 }
 
 fn apply_direct_model_only_namespace_overrides(
@@ -460,7 +460,9 @@ pub(crate) fn project_tool_specs_for_provider(
             continue;
         };
         for tool in &namespace.tools {
-            let ResponsesApiNamespaceTool::Function(tool) = tool;
+            let ResponsesApiNamespaceTool::Function(tool) = tool else {
+                continue;
+            };
             let alias = plain_function_alias(&ToolName::namespaced(
                 namespace.name.clone(),
                 tool.name.clone(),
@@ -476,7 +478,9 @@ pub(crate) fn project_tool_specs_for_provider(
                 .tools
                 .into_iter()
                 .filter_map(|tool| {
-                    let ResponsesApiNamespaceTool::Function(mut tool) = tool;
+                    let ResponsesApiNamespaceTool::Function(mut tool) = tool else {
+                        return None;
+                    };
                     let original_name = tool.name.clone();
                     let alias = plain_function_alias(&ToolName::namespaced(
                         namespace.name.clone(),

@@ -245,8 +245,9 @@ fn activated_tool_spec(tool: LoadableToolSpec) -> ToolSpec {
         }
         LoadableToolSpec::Namespace(mut namespace) => {
             for tool in &mut namespace.tools {
-                let codex_tools::ResponsesApiNamespaceTool::Function(tool) = tool;
-                tool.defer_loading = None;
+                if let codex_tools::ResponsesApiNamespaceTool::Function(tool) = tool {
+                    tool.defer_loading = None;
+                }
             }
             ToolSpec::Namespace(namespace)
         }

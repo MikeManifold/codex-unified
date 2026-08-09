@@ -68,6 +68,7 @@ pub(crate) fn tool_log_payload<'a>(
 pub struct ToolRouter {
     registry: ToolRegistry,
     model_visible_specs: Vec<ToolSpec>,
+    plain_function_dialect: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,11 +103,29 @@ impl ToolRouter {
         Self {
             registry,
             model_visible_specs,
+            plain_function_dialect: false,
+        }
+    }
+
+    pub(crate) fn from_projected_parts(
+        registry: ToolRegistry,
+        model_visible_specs: Vec<ToolSpec>,
+        plain_function_dialect: bool,
+    ) -> Self {
+        Self {
+            registry,
+            model_visible_specs,
+            plain_function_dialect,
         }
     }
 
     pub(crate) fn model_visible_specs(&self) -> Vec<ToolSpec> {
-        self.model_visible_specs.clone()
+        let mut specs = self.model_visible_specs.clone();
+        specs.extend(crate::tools::spec_plan::project_tool_specs_for_provider(
+            self.registry.additional_model_visible_specs(),
+            self.plain_function_dialect,
+        ));
+        specs
     }
 
     pub(crate) fn deferred_tool_namespaces(&self) -> BTreeMap<String, String> {
