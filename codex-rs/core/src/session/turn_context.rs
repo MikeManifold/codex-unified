@@ -270,6 +270,37 @@ impl TurnContext {
         };
         config.model_reasoning_effort = reasoning_effort.clone();
 
+        // Keep the provider in sync with the requested model when switching model
+        // families (e.g. DeepSeek <-> GPT). Without this, the previous-model
+        // compaction context inherits the current turn's provider while carrying
+        // the other family's model slug, so the compaction request goes to the
+        // wrong backend (OpenAI rejects `deepseek-*`, DeepSeek rejects `gpt-*`).
+        let (provider, model_provider_id, model_provider) =
+            match codex_model_provider_info::provider_id_for_model_slug(&model) {
+                Some(provider_id) if provider_id != config.model_provider_id.as_str() => {
+                    if let Some(provider_info) = config.model_providers.get(provider_id) {
+                        (
+                            create_model_provider(provider_info.clone(), self.auth_manager.clone()),
+                            provider_id.to_string(),
+                            provider_info.clone(),
+                        )
+                    } else {
+                        (
+                            self.provider.clone(),
+                            config.model_provider_id.clone(),
+                            config.model_provider.clone(),
+                        )
+                    }
+                }
+                _ => (
+                    self.provider.clone(),
+                    config.model_provider_id.clone(),
+                    config.model_provider.clone(),
+                ),
+            };
+        config.model_provider_id = model_provider_id;
+        config.model_provider = model_provider;
+
         let available_models = models_manager
             .list_models(
                 RefreshStrategy::OnlineIfUncached,
@@ -288,7 +319,7 @@ impl TurnContext {
                 .session_telemetry
                 .clone()
                 .with_model(model.as_str(), model_info.slug.as_str()),
-            provider: self.provider.clone(),
+            provider,
             reasoning_effort,
             reasoning_summary: self.reasoning_summary,
             session_source: self.session_source.clone(),
